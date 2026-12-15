@@ -1,3 +1,4 @@
+import gc
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -46,19 +47,18 @@ eval_transform = transforms.Compose([
     transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
 ])
 
-@st.cache_resource(show_spinner="Memuat arsitektur model...")
-def load_model(selected_option):
-    is_dinov2 = "DINOv2" in selected_option
-    is_baseline = "Baseline" in selected_option
-    model_name = "vit_base_patch14_dinov2" if is_dinov2 else "vit_base_patch16_dinov3"
-
+# max_entries=1 memastikan hanya 1 model berada di RAM pada satu waktu (aman di bawah 1 GB)
+@st.cache_resource(max_entries=1, show_spinner="Memuat arsitektur model...")
+def load_model(arch_key):
+    gc.collect()
+    model_name = "vit_base_patch14_dinov2" if arch_key == "DINOv2" else "vit_base_patch16_dinov3"
     model = ChestXrayDINO(model_name=model_name, embed_dim=256, dropout=0.2)
     model.eval()
-    return model, is_baseline
+    return model
 
-@st.cache_data(show_spinner="Mengekstrak fitur database gallery...")
-def build_gallery_index(selected_option, gallery_dir="gallery"):
-    model, is_baseline = load_model(selected_option)
+@st.cache_data(max_entries=4, show_spinner="Mengekstrak fitur database gallery...")
+def build_gallery_index(arch_key, is_baseline, gallery_dir="gallery"):
+    model = load_model(arch_key)
     gallery_path = Path(gallery_dir)
     image_paths, labels, embeddings = [], [], []
 
@@ -103,7 +103,10 @@ with st.sidebar:
     st.markdown("**Penulis:** Muhamad Irfan & Agus Eko Minarno")
     st.markdown("**Afiliasi:** Universitas Muhammadiyah Malang")
 
-gallery_paths, gallery_labels, gallery_embeddings = build_gallery_index(selected_option)
+arch_key = "DINOv2" if "DINOv2" in selected_option else "DINOv3"
+is_baseline = "Baseline" in selected_option
+
+gallery_paths, gallery_labels, gallery_embeddings = build_gallery_index(arch_key, is_baseline)
 
 if len(gallery_paths) == 0:
     st.error("Folder `gallery/` tidak ditemukan atau kosong.")
@@ -116,7 +119,7 @@ uploaded_file = st.file_uploader(
 
 if uploaded_file is not None:
     query_img = Image.open(uploaded_file).convert("RGB")
-    model, is_baseline = load_model(selected_option)
+    model = load_model(arch_key)
 
     tensor = eval_transform(query_img).unsqueeze(0)
     with torch.no_grad():
