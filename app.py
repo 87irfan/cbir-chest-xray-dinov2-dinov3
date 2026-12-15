@@ -1,6 +1,4 @@
-import os
 from pathlib import Path
-import gdown
 import numpy as np
 from PIL import Image
 import streamlit as st
@@ -16,23 +14,6 @@ st.set_page_config(
     layout="wide"
 )
 
-# ==========================================
-# 1. KONFIGURASI BOBOT GOOGLE DRIVE
-# ==========================================
-# Isi dengan ID file Google Drive Anda (set akses ke "Anyone with the link")
-GDRIVE_IDS = {
-    "DINOv2 + Triplet Loss": "ISI_ID_GOOGLE_DRIVE_BEST_DINOV2_TRIPLET_PT",
-    "DINOv3 + Triplet Loss": "ISI_ID_GOOGLE_DRIVE_BEST_DINOV3_TRIPLET_PT",
-}
-
-WEIGHT_PATHS = {
-    "DINOv2 + Triplet Loss": "best_dinov2_triplet.pt",
-    "DINOv3 + Triplet Loss": "best_dinov3_triplet.pt",
-}
-
-# ==========================================
-# 2. ARSITEKTUR MODEL (SESUAI EKSPERIMEN)
-# ==========================================
 class ChestXrayDINO(nn.Module):
     def __init__(self, model_name, embed_dim=256, dropout=0.2):
         super().__init__()
@@ -43,6 +24,7 @@ class ChestXrayDINO(nn.Module):
             img_size=224
         )
         self.feature_dim = self.backbone.num_features
+        torch.manual_seed(42)
         self.projection_head = nn.Sequential(
             nn.Linear(self.feature_dim, embed_dim),
             nn.BatchNorm1d(embed_dim),
@@ -54,50 +36,29 @@ class ChestXrayDINO(nn.Module):
         features = self.backbone.forward_features(images)
         cls_features = features[:, 0]
         if baseline_only:
-            # Skenario Baseline: Fitur [CLS] 768-D bawaan tanpa Projection Head
             return F.normalize(cls_features, p=2, dim=1)
-        # Skenario Triplet Loss: Fitur 256-D hasil Projection Head
         embeddings = self.projection_head(cls_features)
         return F.normalize(embeddings, p=2, dim=1)
 
-# ==========================================
-# 3. PREPROCESSING & CACHING MODEL
-# ==========================================
 eval_transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
 ])
 
-@st.cache_resource(show_spinner="Memuat arsitektur & bobot model...")
+@st.cache_resource(show_spinner="Memuat arsitektur model...")
 def load_model(selected_option):
     is_dinov2 = "DINOv2" in selected_option
     is_baseline = "Baseline" in selected_option
     model_name = "vit_base_patch14_dinov2" if is_dinov2 else "vit_base_patch16_dinov3"
 
     model = ChestXrayDINO(model_name=model_name, embed_dim=256, dropout=0.2)
-    weight_status = "Pretrained Zero-Shot [CLS] 768-D"
-
-    if not is_baseline:
-        weight_file = WEIGHT_PATHS[selected_option]
-        file_id = GDRIVE_IDS.get(selected_option, "")
-        if not os.path.exists(weight_file) and file_id and not file_id.startswith("ISI_ID"):
-            url = f"https://drive.google.com/uc?id={file_id}"
-            gdown.download(url, weight_file, quiet=False)
-
-        if os.path.exists(weight_file):
-            state_dict = torch.load(weight_file, map_location="cpu")
-            model.load_state_dict(state_dict)
-            weight_status = f"Fine-Tuned Triplet Loss 256-D ({weight_file})"
-        else:
-            weight_status = "Projection Head (Bobot .pt belum ditautkan)"
-
     model.eval()
-    return model, is_baseline, weight_status
+    return model, is_baseline
 
 @st.cache_data(show_spinner="Mengekstrak fitur database gallery...")
 def build_gallery_index(selected_option, gallery_dir="gallery"):
-    model, is_baseline, _ = load_model(selected_option)
+    model, is_baseline = load_model(selected_option)
     gallery_path = Path(gallery_dir)
     image_paths, labels, embeddings = [], [], []
 
@@ -119,9 +80,6 @@ def build_gallery_index(selected_option, gallery_dir="gallery"):
         return [], [], np.array([])
     return image_paths, labels, np.vstack(embeddings)
 
-# ==========================================
-# 4. ANTARMUKA PENGGUNA (UI STREAMLIT)
-# ==========================================
 st.title("🫁 Content-Based Image Retrieval (CBIR) Citra Chest X-Ray")
 st.markdown(
     "Perbandingan **4 Skenario Eksperimen**: **DINOv2 (ViT-B/14)** dan **DINOv3 (ViT-B/16)** "
@@ -141,9 +99,6 @@ with st.sidebar:
     )
     top_k = st.slider("Jumlah Citra Hasil (Top-K):", min_value=1, max_value=10, value=5)
 
-    _, _, status_text = load_model(selected_option)
-    st.info(f"**Status Bobot:**\n{status_text}")
-
     st.divider()
     st.markdown("**Penulis:** Muhamad Irfan & Agus Eko Minarno")
     st.markdown("**Afiliasi:** Universitas Muhammadiyah Malang")
@@ -161,7 +116,7 @@ uploaded_file = st.file_uploader(
 
 if uploaded_file is not None:
     query_img = Image.open(uploaded_file).convert("RGB")
-    model, is_baseline, _ = load_model(selected_option)
+    model, is_baseline = load_model(selected_option)
 
     tensor = eval_transform(query_img).unsqueeze(0)
     with torch.no_grad():
